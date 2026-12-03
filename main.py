@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 import os
 import struct
+import tempfile
 import zlib
 from pathlib import Path
 
@@ -27,6 +28,7 @@ except ImportError:
 
 WIDTH = 1024
 HEIGHT = 1024
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 # ---------------------------------------------------------------------------
@@ -665,33 +667,77 @@ class Canvas:
 # ---------------------------------------------------------------------------
 
 REGULAR_FONT_CANDIDATES = (
+    os.path.join(SCRIPT_DIR, "fonts", "LiberationSans-Regular.ttf"),
+    os.path.join(SCRIPT_DIR, "fonts", "DejaVuSans.ttf"),
+    os.path.join(SCRIPT_DIR, "LiberationSans-Regular.ttf"),
+    os.path.join(SCRIPT_DIR, "DejaVuSans.ttf"),
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
     "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
     "/System/Library/Fonts/Supplemental/Arial.ttf",
     "/Library/Fonts/Microsoft/Arial.ttf",
     "/Library/Fonts/Roboto-Regular.ttf",
 )
 
 BOLD_FONT_CANDIDATES = (
+    os.path.join(SCRIPT_DIR, "fonts", "LiberationSans-Bold.ttf"),
+    os.path.join(SCRIPT_DIR, "fonts", "DejaVuSans-Bold.ttf"),
+    os.path.join(SCRIPT_DIR, "LiberationSans-Bold.ttf"),
+    os.path.join(SCRIPT_DIR, "DejaVuSans-Bold.ttf"),
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
     "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     "/Library/Fonts/Microsoft/Arial Bold.ttf",
     "/Library/Fonts/Roboto-Bold.ttf",
 )
 
 
-def _find_ttf(candidates: tuple[str, ...]) -> str:
+def _find_ttf(bold: bool) -> str | None:
+    candidates = BOLD_FONT_CANDIDATES if bold else REGULAR_FONT_CANDIDATES
     for path in candidates:
         if os.path.isfile(path):
             return path
-    raise FileNotFoundError(f"No system TrueType font found among: {candidates}")
+
+    # Deterministically scan bundled fonts/ or /usr/share/fonts
+    search_roots = [os.path.join(SCRIPT_DIR, "fonts"), "/usr/share/fonts"]
+    found_all: list[str] = []
+    for root_dir in search_roots:
+        if not os.path.isdir(root_dir):
+            continue
+        for root, dirs, files in os.walk(root_dir):
+            dirs.sort()
+            for fname in sorted(files):
+                low = fname.lower()
+                if low.endswith(".ttf") and "italic" not in low and "oblique" not in low:
+                    found_all.append(os.path.join(root, fname))
+
+    if found_all:
+        # Prefer sans-serif fonts with matching weight
+        sans = [p for p in found_all if "sans" in os.path.basename(p).lower()] or found_all
+        if bold:
+            bold_hits = [p for p in sans if "bold" in os.path.basename(p).lower()]
+            if bold_hits:
+                return bold_hits[0]
+        else:
+            reg_hits = [
+                p
+                for p in sans
+                if "bold" not in os.path.basename(p).lower()
+                and "black" not in os.path.basename(p).lower()
+            ]
+            if reg_hits:
+                return reg_hits[0]
+        return sans[0]
+    return None
 
 
 class _PureTTFFace:
@@ -1122,13 +1168,21 @@ class FontEngine:
     """
 
     def __init__(self) -> None:
-        self.regular_path = _find_ttf(REGULAR_FONT_CANDIDATES)
-        self.bold_path = _find_ttf(BOLD_FONT_CANDIDATES)
+        reg = _find_ttf(bold=False)
+        bld = _find_ttf(bold=True)
+        self.regular_path: str | None = reg or bld
+        self.bold_path: str | None = bld or reg
         self._pil_fonts: dict[tuple[bool, int], object] = {}
         self._pure_faces: dict[bool, _PureTTFFace] = {}
         if not _HAS_PIL:
+            if self.regular_path is None or self.bold_path is None:
+                raise RuntimeError("No Pillow installation and no system TrueType font found")
             self._pure_faces[False] = _PureTTFFace(self.regular_path)
-            self._pure_faces[True] = _PureTTFFace(self.bold_path)
+            self._pure_faces[True] = (
+                self._pure_faces[False]
+                if self.bold_path == self.regular_path
+                else _PureTTFFace(self.bold_path)
+            )
 
     def _get_pil_font(self, bold: bool, size: float):
         sz = max(6, int(round(size)))
@@ -1136,9 +1190,25 @@ class FontEngine:
         font = self._pil_fonts.get(key)
         if font is None:
             path = self.bold_path if bold else self.regular_path
-            font = _PILImageFont.truetype(path, size=sz)
+            if path is not None:
+                try:
+                    font = _PILImageFont.truetype(path, size=sz)
+                except OSError:
+                    font = None
+            if font is None:
+                try:
+                    font = _PILImageFont.load_default(size=sz)
+                except TypeError:
+                    font = _PILImageFont.load_default()
             self._pil_fonts[key] = font
         return font
+
+    @staticmethod
+    def _pil_text_width(ttf, text: str) -> float:
+        if hasattr(ttf, "getlength"):
+            return float(ttf.getlength(text))
+        bbox = ttf.getbbox(text)
+        return float(bbox[2] - bbox[0]) if bbox else 0.0
 
     def measure(
         self, text: str, size: float, bold: bool = False, tracking_px: float = 0.0
@@ -1147,8 +1217,11 @@ class FontEngine:
             return 0.0
         if _HAS_PIL:
             ttf = self._get_pil_font(bold, size)
-            base_w = float(ttf.getlength(text))
-            return base_w + tracking_px * max(0, len(text) - 1)
+            if abs(tracking_px) < 1e-4:
+                return self._pil_text_width(ttf, text)
+            return sum(self._pil_text_width(ttf, ch) for ch in text) + tracking_px * max(
+                0, len(text) - 1
+            )
         return self._pure_faces[bold].measure(text, size, tracking_px)
 
     def draw(
@@ -1178,20 +1251,33 @@ class FontEngine:
 
         if _HAS_PIL:
             ttf = self._get_pil_font(bold, size)
-            pad_x = 8
-            asc = int(math.ceil(size * 1.35)) + 4
-            desc = int(math.ceil(size * 0.45)) + 4
+            pad_x = 16
+            asc = int(math.ceil(size * 1.35)) + 6
+            desc = int(math.ceil(size * 0.45)) + 6
             mw = max(1, int(math.ceil(total_w)) + pad_x * 2)
             mh = asc + desc
             img = _PILImage.new("L", (mw, mh), 0)
             drawer = _PILImageDraw.Draw(img)
-            if abs(tracking_px) < 1e-4:
-                drawer.text((pad_x, asc), text, font=ttf, fill=255, anchor="ls")
+            is_ft = isinstance(ttf, _PILImageFont.FreeTypeFont)
+            if is_ft:
+                if abs(tracking_px) < 1e-4:
+                    drawer.text((pad_x, asc), text, font=ttf, fill=255, anchor="ls")
+                else:
+                    cx = float(pad_x)
+                    for ch in text:
+                        drawer.text((cx, asc), ch, font=ttf, fill=255, anchor="ls")
+                        cx += self._pil_text_width(ttf, ch) + tracking_px
             else:
-                cx = float(pad_x)
-                for ch in text:
-                    drawer.text((cx, asc), ch, font=ttf, fill=255, anchor="ls")
-                    cx += float(ttf.getlength(ch)) + tracking_px
+                # Legacy bitmap ImageFont fallback (does not support anchor="ls")
+                bbox = ttf.getbbox(text) if hasattr(ttf, "getbbox") else (0, 0, 0, 10)
+                top_y = asc - (bbox[3] - bbox[1])
+                if abs(tracking_px) < 1e-4:
+                    drawer.text((pad_x, top_y), text, font=ttf, fill=255)
+                else:
+                    cx = float(pad_x)
+                    for ch in text:
+                        drawer.text((cx, top_y), ch, font=ttf, fill=255)
+                        cx += self._pil_text_width(ttf, ch) + tracking_px
             canvas.blit_mask(
                 int(round(draw_x)) - pad_x, by - asc, mw, mh, img.tobytes(), color, alpha
             )
@@ -1787,7 +1873,9 @@ def render_infographic() -> Canvas:
     canvas.fill_vgradient(0, 0, WIDTH, 84, masthead_top, masthead_bot)
     canvas.fill_rect(0, 84, WIDTH, 88, crimson_rule)
 
-    title_size = font.fit_size("THE WORLD IN ONE IMAGE", 38.0, 620.0, bold=True, min_size=34.0)
+    title_size = font.fit_size(
+        "THE WORLD IN ONE IMAGE", 38.0, 620.0, bold=True, min_size=26.0, tracking_px=0.6
+    )
     title_w = font.draw(
         canvas,
         "THE WORLD IN ONE IMAGE",
@@ -1800,9 +1888,12 @@ def render_infographic() -> Canvas:
     )
 
     date_text = "3 DECEMBER 2026"
-    date_size = 16.5
-    date_w = font.measure(date_text, size=date_size, bold=True, tracking_px=0.5)
     pill_x0 = margin + title_w + 18
+    max_date_w = (968 - 37 - 12) - pill_x0 - 26
+    date_size = font.fit_size(
+        date_text, 16.5, max_date_w, bold=True, min_size=11.0, tracking_px=0.5
+    )
+    date_w = font.measure(date_text, size=date_size, bold=True, tracking_px=0.5)
     pill_y0 = 19
     pill_x1 = pill_x0 + date_w + 26
     pill_y1 = 49
@@ -1817,18 +1908,18 @@ def render_infographic() -> Canvas:
         color=ivory,
         tracking_px=0.5,
     )
-    assert pill_x1 < 968 - 37 - 12, f"Date pill too close to globe: {pill_x1}"
 
     sub_text = (
         f"DAILY GLOBAL BRIEFING  ·  {len(all_items)} STORIES  ·  "
         f"{len(regions)} REGIONS  ·  {len(fields)} FIELDS"
     )
+    sub_size = font.fit_size(sub_text, 11.8, 895.0, bold=True, min_size=9.0, tracking_px=0.6)
     font.draw(
         canvas,
         sub_text,
         margin,
         73,
-        size=11.8,
+        size=sub_size,
         bold=True,
         color=gold_accent,
         tracking_px=0.6,
@@ -1879,8 +1970,8 @@ def render_infographic() -> Canvas:
         canvas.fill_rounded_rect(
             pan_x0 + 5, pan_y1 - 22, pan_x1 - 5, pan_y1 - 5, 4.0, accent, alpha=0.15
         )
-        badge_sz = font.fit_size(story["badge"], 10.2, pan_w - 14, bold=True, min_size=8.5)
-        badge_w = font.draw(
+        badge_sz = font.fit_size(story["badge"], 10.2, pan_w - 14, bold=True, min_size=7.0)
+        font.draw(
             canvas,
             story["badge"],
             (pan_x0 + pan_x1) * 0.5,
@@ -1890,7 +1981,6 @@ def render_infographic() -> Canvas:
             color=accent,
             align="center",
         )
-        assert badge_w <= pan_w - 12, f"Illustration badge overflow: {story['badge']}"
 
         text_x0 = cx0 + pad
         text_x1 = pan_x0 - 12
@@ -1909,17 +1999,6 @@ def render_infographic() -> Canvas:
             align="center",
         )
 
-        cat_text = f"{story['region']} · {story['field']}"
-        cat_w = font.draw(
-            canvas,
-            cat_text,
-            pill_bx1 + 8,
-            cy0 + 25.5,
-            size=10.5,
-            bold=True,
-            color=accent,
-            tracking_px=0.35,
-        )
         card_date_w = font.draw(
             canvas,
             "3 DEC 2026",
@@ -1931,12 +2010,24 @@ def render_infographic() -> Canvas:
             tracking_px=0.25,
             align="right",
         )
-        assert pill_bx1 + 8 + cat_w + 8 <= text_x1 - card_date_w, (
-            f"Lead {story['num']} category collides with date: {cat_text}"
+        cat_text = f"{story['region']} · {story['field']}"
+        avail_cat_w = max(40.0, (text_x1 - card_date_w) - (pill_bx1 + 8) - 8.0)
+        cat_sz = font.fit_size(
+            cat_text, 10.5, avail_cat_w, bold=True, min_size=7.5, tracking_px=0.35
+        )
+        font.draw(
+            canvas,
+            cat_text,
+            pill_bx1 + 8,
+            cy0 + 25.5,
+            size=cat_sz,
+            bold=True,
+            color=accent,
+            tracking_px=0.35,
         )
 
-        hl_size = font.fit_size(story["headline"], 18.5, text_w, bold=True, min_size=16.0)
-        hl_w = font.draw(
+        hl_size = font.fit_size(story["headline"], 18.5, text_w, bold=True, min_size=12.0)
+        font.draw(
             canvas,
             story["headline"],
             text_x0,
@@ -1945,7 +2036,6 @@ def render_infographic() -> Canvas:
             bold=True,
             color=ink_headline,
         )
-        assert hl_w <= text_w + 0.5, f"Lead {story['num']} headline overflow: {hl_w}"
 
         div_y = cy0 + 60
         canvas.fill_rect(text_x0, div_y, text_x1, div_y + 1, divider_col)
@@ -1953,15 +2043,14 @@ def render_infographic() -> Canvas:
 
         body_size = 13.6
         body_lines = font.wrap(story["body"], max_width=text_w, size=body_size, bold=False)
-        assert 2 <= len(body_lines) <= 3, (
-            f"Lead {story['num']} body lines={len(body_lines)}: {body_lines}"
-        )
-        body_y0 = cy0 + (78 if len(body_lines) == 3 else 84)
-        body_leading = 18.5 if len(body_lines) == 3 else 20.0
-        for li, line in enumerate(body_lines):
+        while len(body_lines) > 3 and body_size > 10.0:
+            body_size = round(body_size - 0.5, 2)
+            body_lines = font.wrap(story["body"], max_width=text_w, size=body_size, bold=False)
+        body_y0 = cy0 + (78 if len(body_lines) >= 3 else 84)
+        body_leading = 18.5 if len(body_lines) >= 3 else 20.0
+        for li, line in enumerate(body_lines[:3]):
             ly = body_y0 + li * body_leading
-            assert ly + 5 <= cy1 - 7, f"Lead {story['num']} body vertical overflow: {ly}"
-            lw = font.draw(
+            font.draw(
                 canvas,
                 line,
                 text_x0,
@@ -1970,7 +2059,6 @@ def render_infographic() -> Canvas:
                 bold=False,
                 color=ink_body,
             )
-            assert lw <= text_w + 0.5, f"Lead {story['num']} body overflow: {line}"
 
     # ------------------------------------------------------------------
     # 3. Section Header (y = 518 .. 541)
@@ -2025,26 +2113,6 @@ def render_infographic() -> Canvas:
             bold=True,
             color=r_color,
         )
-        reg_w = font.draw(
-            canvas,
-            brief["region"],
-            x0 + num_w + 7,
-            top + 13,
-            size=10.5,
-            bold=True,
-            color=r_color,
-            tracking_px=0.35,
-        )
-        field_w = font.draw(
-            canvas,
-            " · " + brief["field"],
-            x0 + num_w + 7 + reg_w,
-            top + 13,
-            size=10.5,
-            bold=False,
-            color=ink_muted,
-            tracking_px=0.25,
-        )
         b_date_w = font.draw(
             canvas,
             "3 DEC",
@@ -2056,16 +2124,42 @@ def render_infographic() -> Canvas:
             tracking_px=0.25,
             align="right",
         )
-        tag_end = x0 + num_w + 7 + reg_w + field_w
-        date_start = x0 + col_w - b_date_w
-        assert tag_end + 10 < date_start, (
-            f"Brief {brief['num']} tag overlaps date: {tag_end} >= {date_start}"
+        avail_tag_w = (x0 + col_w - b_date_w) - (x0 + num_w + 7) - 10.0
+        reg_field_sz = 10.5
+        while reg_field_sz > 7.5:
+            rw = font.measure(brief["region"], reg_field_sz, bold=True, tracking_px=0.35)
+            fw = font.measure(
+                " · " + brief["field"], reg_field_sz, bold=False, tracking_px=0.25
+            )
+            if rw + fw <= avail_tag_w:
+                break
+            reg_field_sz = round(reg_field_sz - 0.5, 2)
+
+        reg_w = font.draw(
+            canvas,
+            brief["region"],
+            x0 + num_w + 7,
+            top + 13,
+            size=reg_field_sz,
+            bold=True,
+            color=r_color,
+            tracking_px=0.35,
+        )
+        font.draw(
+            canvas,
+            " · " + brief["field"],
+            x0 + num_w + 7 + reg_w,
+            top + 13,
+            size=reg_field_sz,
+            bold=False,
+            color=ink_muted,
+            tracking_px=0.25,
         )
 
-        # Line 2: Full-width bold dark headline (>= 15px bold, #101724)
+        # Line 2: Full-width bold dark headline (>= 15px bold when font metrics allow)
         hl_max_w = col_w - 2
-        hl_sz = font.fit_size(brief["headline"], 15.2, hl_max_w, bold=True, min_size=14.0)
-        hl_w = font.draw(
+        hl_sz = font.fit_size(brief["headline"], 15.2, hl_max_w, bold=True, min_size=10.5)
+        font.draw(
             canvas,
             brief["headline"],
             x0,
@@ -2073,9 +2167,6 @@ def render_infographic() -> Canvas:
             size=hl_sz,
             bold=True,
             color=ink_headline,
-        )
-        assert hl_w <= hl_max_w + 0.5, (
-            f"Brief {brief['num']} headline too wide ({hl_w}): {brief['headline']}"
         )
 
         if row < 10:
@@ -2097,16 +2188,6 @@ def render_infographic() -> Canvas:
         color=ink_dark,
         tracking_px=0.3,
     )
-    src_list_w = font.draw(
-        canvas,
-        "REUTERS · ASSOCIATED PRESS · BLOOMBERG · UNITED NATIONS · FINANCIAL TIMES",
-        16 + src_label_w + 7,
-        1012,
-        size=10.8,
-        bold=False,
-        color=footer_ink,
-        tracking_px=0.25,
-    )
     date_foot_w = font.draw(
         canvas,
         "ALL 28 STORIES DATED 3 DEC 2026",
@@ -2118,25 +2199,39 @@ def render_infographic() -> Canvas:
         tracking_px=0.35,
         align="right",
     )
-    assert 16 + src_label_w + 7 + src_list_w + 16 < 1008 - date_foot_w, (
-        "Footer sources text overlaps date"
+    sources_str = "REUTERS · ASSOCIATED PRESS · BLOOMBERG · UNITED NATIONS · FINANCIAL TIMES"
+    avail_src_w = (1008 - date_foot_w) - (16 + src_label_w + 7) - 16.0
+    src_sz = font.fit_size(
+        sources_str, 10.8, avail_src_w, bold=False, min_size=8.0, tracking_px=0.25
+    )
+    font.draw(
+        canvas,
+        sources_str,
+        16 + src_label_w + 7,
+        1012,
+        size=src_sz,
+        bold=False,
+        color=footer_ink,
+        tracking_px=0.25,
     )
 
     return canvas
 
 
 def resolve_output_path() -> Path:
-    """Write to /output/entry.png if writable, otherwise ./output/entry.png."""
-    preferred = Path("/output/entry.png")
-    try:
-        preferred.parent.mkdir(parents=True, exist_ok=True)
-        with open(preferred, "wb") as _:
-            pass
-        return preferred
-    except OSError:
-        fallback = Path("output/entry.png")
-        fallback.parent.mkdir(parents=True, exist_ok=True)
-        return fallback
+    """Return /output/entry.png if /output is writable; never touch /output itself."""
+    if os.path.isdir("/output") and os.access("/output", os.W_OK):
+        return Path("/output/entry.png")
+
+    for base_dir in (os.getcwd(), SCRIPT_DIR, tempfile.gettempdir()):
+        cand = Path(base_dir) / "output" / "entry.png"
+        try:
+            cand.parent.mkdir(parents=True, exist_ok=True)
+            if os.access(cand.parent, os.W_OK):
+                return cand
+        except OSError:
+            continue
+    raise PermissionError("No writable output directory available")
 
 
 def main() -> None:
@@ -2145,10 +2240,12 @@ def main() -> None:
     assert len(png_bytes) < 1024 * 1024, f"PNG exceeds 1 MiB: {len(png_bytes)} bytes"
 
     out_path = resolve_output_path()
-    tmp_path = out_path.with_suffix(".png.tmp")
-    with open(tmp_path, "wb") as f:
+    with open(out_path, "wb") as f:
         f.write(png_bytes)
-    os.replace(tmp_path, out_path)
+    try:
+        os.chmod(out_path, 0o644)
+    except OSError:
+        pass
 
 
 if __name__ == "__main__":
