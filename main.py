@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Generate a deterministic 1024x1024 newspaper front-page infographic for 3 December 2026.
 
-Uses system TrueType fonts (Liberation Sans / DejaVu Sans / Arial via Pillow
-when available, with an exact pure-Python TrueType .ttf scanline rasterizer
-fallback when Pillow is not installed). Runs completely offline, produces
-byte-identical PNG output under 1 MiB, and covers 28 dated world news stories
-(6 lead cards + 22 regional briefs).
+Pure Python standard library implementation (Python 3.11+ / 3.13 compatible),
+with optional Pillow TrueType support when system fonts are present. Runs
+completely offline, touches nothing outside its output file, and produces
+byte-identical PNG output under 1 MiB covering 28 dated world news stories.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from __future__ import annotations
 import math
 import os
 import struct
-import tempfile
 import zlib
 from pathlib import Path
 
@@ -28,7 +26,6 @@ except ImportError:
 
 WIDTH = 1024
 HEIGHT = 1024
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 # ---------------------------------------------------------------------------
@@ -55,11 +52,11 @@ def lerp_rgb(
 
 
 # ---------------------------------------------------------------------------
-# Anti-Aliased Canvas (RGB bytearray)
+# Pure-Python Anti-Aliased Canvas (RGB bytearray)
 # ---------------------------------------------------------------------------
 
 class Canvas:
-    """1024x1024 RGB canvas with analytical SDF anti-aliased shape primitives."""
+    """1024x1024 RGB canvas with analytical SDF anti-aliased primitives."""
 
     def __init__(self, width: int, height: int, bg: tuple[int, int, int]) -> None:
         self.w = width
@@ -663,566 +660,644 @@ class Canvas:
 
 
 # ---------------------------------------------------------------------------
-# System TrueType Font Discovery & Exact Single-Baseline Renderer
+# Known-Good Pure-Python SDF Vector Font (Uniform Single-Baseline Normalized)
 # ---------------------------------------------------------------------------
 
-REGULAR_FONT_CANDIDATES = (
-    os.path.join(SCRIPT_DIR, "fonts", "LiberationSans-Regular.ttf"),
-    os.path.join(SCRIPT_DIR, "fonts", "DejaVuSans.ttf"),
-    os.path.join(SCRIPT_DIR, "LiberationSans-Regular.ttf"),
-    os.path.join(SCRIPT_DIR, "DejaVuSans.ttf"),
+def _build_glyphs() -> dict[str, tuple[float, list[tuple]]]:
+    g: dict[str, tuple[float, list[tuple]]] = {}
+
+    # ---- UPPERCASE A-Z (strictly baseline 0.00 to cap 1.00) ----
+    g["A"] = (0.68, [
+        ("C", 0.06, 0.00, 0.34, 1.00),
+        ("C", 0.34, 1.00, 0.62, 0.00),
+        ("B", 0.16, 0.32, 0.52, 0.32),
+    ])
+    g["B"] = (0.64, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("C", 0.10, 1.00, 0.35, 1.00),
+        ("A", 0.35, 0.76, 0.21, 0.24, -90, 90),
+        ("C", 0.10, 0.52, 0.37, 0.52),
+        ("A", 0.37, 0.26, 0.23, 0.26, -90, 90),
+        ("C", 0.10, 0.00, 0.37, 0.00),
+    ])
+    g["C"] = (0.68, [
+        ("A", 0.38, 0.50, 0.30, 0.50, 42, 318),
+    ])
+    g["D"] = (0.70, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("C", 0.10, 1.00, 0.30, 1.00),
+        ("A", 0.30, 0.50, 0.32, 0.50, -90, 90),
+        ("C", 0.10, 0.00, 0.30, 0.00),
+    ])
+    g["E"] = (0.58, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("B", 0.07, 1.00, 0.52, 1.00),
+        ("B", 0.07, 0.51, 0.46, 0.51),
+        ("B", 0.07, 0.00, 0.53, 0.00),
+    ])
+    g["F"] = (0.55, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("B", 0.07, 1.00, 0.50, 1.00),
+        ("B", 0.07, 0.51, 0.44, 0.51),
+    ])
+    g["G"] = (0.72, [
+        ("A", 0.39, 0.50, 0.31, 0.50, 40, 326),
+        ("B", 0.39, 0.45, 0.66, 0.45),
+        ("B", 0.65, 0.45, 0.65, 0.00),
+    ])
+    g["H"] = (0.70, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("B", 0.60, 0.00, 0.60, 1.00),
+        ("B", 0.10, 0.51, 0.60, 0.51),
+    ])
+    g["I"] = (0.28, [
+        ("B", 0.14, 0.00, 0.14, 1.00),
+    ])
+    g["J"] = (0.50, [
+        ("B", 0.39, 1.00, 0.39, 0.27),
+        ("A", 0.21, 0.27, 0.18, 0.27, 195, 360),
+    ])
+    g["K"] = (0.65, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("C", 0.11, 0.40, 0.58, 1.00),
+        ("C", 0.27, 0.60, 0.60, 0.00),
+    ])
+    g["L"] = (0.54, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("B", 0.07, 0.00, 0.50, 0.00),
+    ])
+    g["M"] = (0.86, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("C", 0.10, 1.00, 0.43, 0.16),
+        ("C", 0.43, 0.16, 0.76, 1.00),
+        ("B", 0.76, 0.00, 0.76, 1.00),
+    ])
+    g["N"] = (0.72, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("C", 0.10, 1.00, 0.62, 0.00),
+        ("B", 0.62, 0.00, 0.62, 1.00),
+    ])
+    g["O"] = (0.74, [
+        ("A", 0.37, 0.50, 0.31, 0.50, 0, 360),
+    ])
+    g["P"] = (0.62, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("C", 0.10, 1.00, 0.35, 1.00),
+        ("A", 0.35, 0.73, 0.22, 0.27, -90, 90),
+        ("C", 0.10, 0.46, 0.35, 0.46),
+    ])
+    g["Q"] = (0.74, [
+        ("A", 0.37, 0.50, 0.31, 0.50, 0, 360),
+        ("C", 0.44, 0.24, 0.68, -0.06),
+    ])
+    g["R"] = (0.65, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("C", 0.10, 1.00, 0.35, 1.00),
+        ("A", 0.35, 0.74, 0.22, 0.26, -90, 90),
+        ("C", 0.10, 0.48, 0.35, 0.48),
+        ("C", 0.36, 0.48, 0.59, 0.00),
+    ])
+    g["S"] = (0.62, [
+        ("A", 0.31, 0.75, 0.22, 0.25, 22, 248),
+        ("Q", 0.23, 0.52, 0.31, 0.49, 0.40, 0.46),
+        ("A", 0.31, 0.25, 0.24, 0.25, -158, 68),
+    ])
+    g["T"] = (0.60, [
+        ("B", 0.04, 1.00, 0.56, 1.00),
+        ("B", 0.30, 0.00, 0.30, 1.00),
+    ])
+    g["U"] = (0.70, [
+        ("B", 0.10, 1.00, 0.10, 0.32),
+        ("A", 0.35, 0.32, 0.25, 0.32, 180, 360),
+        ("B", 0.60, 0.32, 0.60, 1.00),
+    ])
+    g["V"] = (0.66, [
+        ("C", 0.06, 1.00, 0.33, 0.00),
+        ("C", 0.33, 0.00, 0.60, 1.00),
+    ])
+    g["W"] = (0.94, [
+        ("C", 0.05, 1.00, 0.24, 0.00),
+        ("C", 0.24, 0.00, 0.47, 0.80),
+        ("C", 0.47, 0.80, 0.70, 0.00),
+        ("C", 0.70, 0.00, 0.89, 1.00),
+    ])
+    g["X"] = (0.64, [
+        ("C", 0.07, 1.00, 0.57, 0.00),
+        ("C", 0.57, 1.00, 0.07, 0.00),
+    ])
+    g["Y"] = (0.62, [
+        ("C", 0.06, 1.00, 0.31, 0.48),
+        ("C", 0.56, 1.00, 0.31, 0.48),
+        ("B", 0.31, 0.48, 0.31, 0.00),
+    ])
+    g["Z"] = (0.60, [
+        ("B", 0.06, 1.00, 0.54, 1.00),
+        ("C", 0.54, 1.00, 0.06, 0.00),
+        ("B", 0.06, 0.00, 0.54, 0.00),
+    ])
+
+    # ---- LOWERCASE a-z (strictly baseline 0.00 to x-height 0.70) ----
+    g["a"] = (0.58, [
+        ("A", 0.29, 0.50, 0.20, 0.20, 0, 150),
+        ("B", 0.49, 0.50, 0.49, 0.00),
+        ("C", 0.49, 0.38, 0.26, 0.38),
+        ("A", 0.26, 0.19, 0.20, 0.19, 90, 292),
+        ("Q", 0.34, 0.00, 0.45, 0.04, 0.49, 0.16),
+    ])
+    g["b"] = (0.60, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("A", 0.31, 0.35, 0.22, 0.35, -135, 135),
+        ("Q", 0.15, 0.60, 0.11, 0.54, 0.10, 0.46),
+        ("Q", 0.15, 0.09, 0.11, 0.16, 0.10, 0.24),
+    ])
+    g["c"] = (0.52, [
+        ("A", 0.29, 0.35, 0.23, 0.35, 42, 318),
+    ])
+    g["d"] = (0.60, [
+        ("B", 0.50, 0.00, 0.50, 1.00),
+        ("A", 0.29, 0.35, 0.22, 0.35, 45, 315),
+        ("Q", 0.45, 0.60, 0.49, 0.54, 0.50, 0.46),
+        ("Q", 0.45, 0.09, 0.49, 0.16, 0.50, 0.24),
+    ])
+    g["e"] = (0.57, [
+        ("A", 0.29, 0.35, 0.23, 0.35, 0, 322),
+        ("C", 0.07, 0.37, 0.52, 0.37),
+    ])
+    g["f"] = (0.39, [
+        ("B", 0.18, 0.00, 0.18, 0.84),
+        ("A", 0.30, 0.84, 0.12, 0.16, 70, 180),
+        ("B", 0.05, 0.68, 0.35, 0.68),
+    ])
+    g["g"] = (0.58, [
+        ("A", 0.28, 0.35, 0.21, 0.35, 0, 360),
+        ("B", 0.49, 0.70, 0.49, -0.05),
+        ("A", 0.28, -0.05, 0.21, 0.20, 200, 360),
+    ])
+    g["h"] = (0.58, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("A", 0.30, 0.48, 0.20, 0.22, 0, 165),
+        ("B", 0.50, 0.48, 0.50, 0.00),
+    ])
+    g["i"] = (0.28, [
+        ("B", 0.14, 0.00, 0.14, 0.70),
+        ("D", 0.14, 0.92, 1.28),
+    ])
+    g["j"] = (0.30, [
+        ("B", 0.17, 0.70, 0.17, -0.08),
+        ("A", 0.04, -0.08, 0.13, 0.18, 255, 360),
+        ("D", 0.17, 0.92, 1.28),
+    ])
+    g["k"] = (0.54, [
+        ("B", 0.10, 0.00, 0.10, 1.00),
+        ("C", 0.11, 0.26, 0.47, 0.69),
+        ("C", 0.24, 0.42, 0.49, 0.00),
+    ])
+    g["l"] = (0.28, [
+        ("B", 0.14, 0.00, 0.14, 1.00),
+    ])
+    g["m"] = (0.86, [
+        ("B", 0.10, 0.00, 0.10, 0.70),
+        ("A", 0.27, 0.49, 0.17, 0.21, 0, 165),
+        ("B", 0.44, 0.49, 0.44, 0.00),
+        ("A", 0.61, 0.49, 0.17, 0.21, 0, 165),
+        ("B", 0.78, 0.49, 0.78, 0.00),
+    ])
+    g["n"] = (0.58, [
+        ("B", 0.10, 0.00, 0.10, 0.70),
+        ("A", 0.30, 0.48, 0.20, 0.22, 0, 165),
+        ("B", 0.50, 0.48, 0.50, 0.00),
+    ])
+    g["o"] = (0.58, [
+        ("A", 0.29, 0.35, 0.23, 0.35, 0, 360),
+    ])
+    g["p"] = (0.60, [
+        ("B", 0.10, -0.25, 0.10, 0.70),
+        ("A", 0.31, 0.35, 0.22, 0.35, -135, 135),
+        ("Q", 0.15, 0.60, 0.11, 0.54, 0.10, 0.46),
+        ("Q", 0.15, 0.09, 0.11, 0.16, 0.10, 0.24),
+    ])
+    g["q"] = (0.60, [
+        ("B", 0.50, -0.25, 0.50, 0.70),
+        ("A", 0.29, 0.35, 0.22, 0.35, 45, 315),
+        ("Q", 0.45, 0.60, 0.49, 0.54, 0.50, 0.46),
+        ("Q", 0.45, 0.09, 0.49, 0.16, 0.50, 0.24),
+    ])
+    g["r"] = (0.40, [
+        ("B", 0.11, 0.00, 0.11, 0.70),
+        ("A", 0.28, 0.49, 0.17, 0.21, 75, 172),
+    ])
+    g["s"] = (0.50, [
+        ("A", 0.25, 0.525, 0.17, 0.175, 20, 246),
+        ("Q", 0.18, 0.37, 0.25, 0.35, 0.32, 0.33),
+        ("A", 0.25, 0.175, 0.18, 0.175, -160, 68),
+    ])
+    g["t"] = (0.39, [
+        ("B", 0.17, 0.90, 0.17, 0.15),
+        ("A", 0.29, 0.15, 0.12, 0.15, 180, 275),
+        ("B", 0.05, 0.68, 0.34, 0.68),
+    ])
+    g["u"] = (0.58, [
+        ("B", 0.10, 0.70, 0.10, 0.22),
+        ("A", 0.29, 0.22, 0.19, 0.22, 180, 345),
+        ("B", 0.49, 0.70, 0.49, 0.00),
+    ])
+    g["v"] = (0.52, [
+        ("C", 0.05, 0.69, 0.26, 0.00),
+        ("C", 0.26, 0.00, 0.47, 0.69),
+    ])
+    g["w"] = (0.78, [
+        ("C", 0.05, 0.69, 0.21, 0.00),
+        ("C", 0.21, 0.00, 0.39, 0.58),
+        ("C", 0.39, 0.58, 0.57, 0.00),
+        ("C", 0.57, 0.00, 0.73, 0.69),
+    ])
+    g["x"] = (0.52, [
+        ("C", 0.06, 0.69, 0.46, 0.00),
+        ("C", 0.46, 0.69, 0.06, 0.00),
+    ])
+    g["y"] = (0.52, [
+        ("C", 0.05, 0.69, 0.26, 0.03),
+        ("C", 0.47, 0.69, 0.17, -0.22),
+        ("Q", 0.17, -0.22, 0.12, -0.25, 0.06, -0.24),
+    ])
+    g["z"] = (0.49, [
+        ("B", 0.06, 0.69, 0.43, 0.69),
+        ("C", 0.43, 0.69, 0.06, 0.00),
+        ("B", 0.06, 0.00, 0.44, 0.00),
+    ])
+
+    # ---- DIGITS 0-9 (strictly baseline 0.00 to 1.00) ----
+    g["0"] = (0.62, [
+        ("A", 0.31, 0.50, 0.24, 0.50, 0, 360),
+    ])
+    g["1"] = (0.48, [
+        ("C", 0.10, 0.79, 0.28, 1.00),
+        ("B", 0.28, 1.00, 0.28, 0.00),
+        ("B", 0.10, 0.00, 0.44, 0.00),
+    ])
+    g["2"] = (0.60, [
+        ("A", 0.30, 0.74, 0.22, 0.26, -25, 170),
+        ("Q", 0.50, 0.62, 0.40, 0.40, 0.08, 0.00),
+        ("B", 0.08, 0.00, 0.54, 0.00),
+    ])
+    g["3"] = (0.60, [
+        ("A", 0.29, 0.75, 0.21, 0.25, -90, 160),
+        ("A", 0.30, 0.25, 0.23, 0.25, -165, 90),
+    ])
+    g["4"] = (0.62, [
+        ("C", 0.44, 1.00, 0.06, 0.30),
+        ("B", 0.06, 0.30, 0.56, 0.30),
+        ("B", 0.44, 1.00, 0.44, 0.00),
+    ])
+    g["5"] = (0.60, [
+        ("B", 0.51, 1.00, 0.13, 1.00),
+        ("C", 0.13, 1.00, 0.11, 0.55),
+        ("Q", 0.11, 0.55, 0.20, 0.65, 0.33, 0.63),
+        ("A", 0.30, 0.31, 0.23, 0.31, -155, 82),
+    ])
+    g["6"] = (0.60, [
+        ("A", 0.31, 0.30, 0.23, 0.30, 0, 360),
+        ("Q", 0.08, 0.30, 0.08, 0.96, 0.34, 1.00),
+        ("Q", 0.34, 1.00, 0.46, 1.00, 0.51, 0.88),
+    ])
+    g["7"] = (0.58, [
+        ("B", 0.06, 1.00, 0.53, 1.00),
+        ("C", 0.53, 1.00, 0.20, 0.00),
+    ])
+    g["8"] = (0.62, [
+        ("A", 0.31, 0.75, 0.21, 0.25, 0, 360),
+        ("A", 0.31, 0.25, 0.24, 0.25, 0, 360),
+    ])
+    g["9"] = (0.60, [
+        ("A", 0.29, 0.70, 0.23, 0.30, 0, 360),
+        ("Q", 0.52, 0.70, 0.52, 0.04, 0.26, 0.00),
+        ("Q", 0.26, 0.00, 0.14, 0.00, 0.09, 0.12),
+    ])
+
+    # ---- PUNCTUATION & SYMBOLS ----
+    g[" "] = (0.28, [])
+    g["."] = (0.26, [("D", 0.13, 0.06, 1.32)])
+    g[","] = (0.26, [
+        ("D", 0.13, 0.07, 1.28),
+        ("Q", 0.14, 0.06, 0.14, -0.07, 0.07, -0.15),
+    ])
+    g[":"] = (0.28, [
+        ("D", 0.14, 0.58, 1.28),
+        ("D", 0.14, 0.07, 1.28),
+    ])
+    g["'"] = (0.22, [
+        ("B", 0.11, 0.74, 0.11, 1.00),
+    ])
+    g["-"] = (0.36, [
+        ("B", 0.06, 0.39, 0.30, 0.39),
+    ])
+    g["–"] = (0.48, [
+        ("B", 0.06, 0.39, 0.42, 0.39),
+    ])
+    g["·"] = (0.34, [
+        ("D", 0.17, 0.45, 1.35),
+    ])
+    g["/"] = (0.44, [
+        ("C", 0.38, 1.04, 0.06, -0.08),
+    ])
+    g["+"] = (0.56, [
+        ("B", 0.08, 0.46, 0.48, 0.46),
+        ("B", 0.28, 0.24, 0.28, 0.68),
+    ])
+    g["|"] = (0.28, [
+        ("B", 0.14, -0.10, 0.14, 1.05),
+    ])
+    g["$"] = (0.62, [
+        ("A", 0.31, 0.72, 0.21, 0.22, 22, 260),
+        ("A", 0.31, 0.28, 0.22, 0.23, -158, 82),
+        ("B", 0.31, -0.10, 0.31, 1.08),
+    ])
+    g["¥"] = (0.62, [
+        ("C", 0.07, 1.00, 0.31, 0.49),
+        ("C", 0.55, 1.00, 0.31, 0.49),
+        ("B", 0.31, 0.49, 0.31, 0.00),
+        ("B", 0.10, 0.42, 0.52, 0.42),
+        ("B", 0.10, 0.23, 0.52, 0.23),
+    ])
+    g["("] = (0.34, [
+        ("Q", 0.26, 1.05, 0.06, 0.48, 0.26, -0.12),
+    ])
+    g[")"] = (0.34, [
+        ("Q", 0.08, 1.05, 0.28, 0.48, 0.08, -0.12),
+    ])
+    g["!"] = (0.28, [
+        ("B", 0.14, 1.00, 0.14, 0.28),
+        ("D", 0.14, 0.06, 1.30),
+    ])
+    return g
+
+
+GLYPHS = _build_glyphs()
+
+KERNING: dict[tuple[str, str], float] = {
+    ("A", "V"): -0.06, ("A", "W"): -0.05, ("A", "Y"): -0.07, ("A", "T"): -0.06,
+    ("F", "A"): -0.06, ("L", "T"): -0.06, ("L", "V"): -0.06, ("L", "W"): -0.05,
+    ("L", "Y"): -0.07, ("P", "A"): -0.06, ("T", "A"): -0.06, ("T", "O"): -0.04,
+    ("T", "o"): -0.06, ("T", "r"): -0.05, ("T", "e"): -0.06, ("T", "h"): -0.02,
+    ("T", "i"): -0.02, ("T", "a"): -0.06, ("V", "A"): -0.06, ("W", "A"): -0.05,
+    ("W", "O"): -0.04, ("W", "a"): -0.06, ("W", "e"): -0.05, ("W", "o"): -0.05,
+    ("Y", "A"): -0.07, ("Y", "e"): -0.06, ("Y", "o"): -0.06, ("r", "."): -0.06,
+    ("r", ","): -0.06, ("f", "o"): -0.02, ("f", "a"): -0.02, ("y", "."): -0.05,
+    ("y", ","): -0.05, ("w", "."): -0.04, ("v", "."): -0.04, ("1", "6"): -0.03,
+    ("1", "9"): -0.02, ("2", "0"): -0.02, ("6", "0"): -0.01, ("o", "v"): -0.02,
+    ("K", "i"): -0.02, ("B", "u"): -0.02, ("W", "h"): -0.02,
+}
+
+
+def _compile_glyph(prims: list[tuple]) -> tuple[list[tuple], list[tuple], list[tuple]]:
+    """Expand Bezier/arc primitives into flat bars, capsules, and dots."""
+    bars: list[tuple] = []
+    caps: list[tuple] = []
+    dots: list[tuple] = []
+
+    def add_bar(x0: float, y0: float, x1: float, y1: float) -> None:
+        dx = x1 - x0
+        dy = y1 - y0
+        length = math.hypot(dx, dy)
+        if length < 1e-6:
+            return
+        ux = dx / length
+        uy = dy / length
+        # Align vertical stems touching baseline (0.00) or cap/x-height (0.70/1.00)
+        # so their outer edge matches horizontal bars and curves flush.
+        is_vert = abs(dx) < 1e-6
+        ext0 = is_vert and y0 in (0.0, 0.70, 1.00)
+        ext1 = is_vert and y1 in (0.0, 0.70, 1.00)
+        bars.append((x0, y0, ux, uy, length * 0.5, ext0, ext1))
+
+    def add_cap(x0: float, y0: float, x1: float, y1: float) -> None:
+        dx = x1 - x0
+        dy = y1 - y0
+        len2 = dx * dx + dy * dy
+        inv = 1.0 / len2 if len2 > 1e-9 else 0.0
+        caps.append((x0, y0, dx, dy, inv))
+
+    for p in prims:
+        kind = p[0]
+        if kind == "B":
+            add_bar(p[1], p[2], p[3], p[4])
+        elif kind == "C":
+            add_cap(p[1], p[2], p[3], p[4])
+        elif kind == "D":
+            dots.append((p[1], p[2], p[3]))
+        elif kind == "Q":
+            _, x0, y0, cx, cy, x1, y1 = p
+            steps = 10
+            px, py = x0, y0
+            for i in range(1, steps + 1):
+                t = i / steps
+                mt = 1.0 - t
+                nx = mt * mt * x0 + 2.0 * mt * t * cx + t * t * x1
+                ny = mt * mt * y0 + 2.0 * mt * t * cy + t * t * y1
+                add_cap(px, py, nx, ny)
+                px, py = nx, ny
+        elif kind == "A":
+            _, cx, cy, rx, ry, a0, a1 = p
+            steps = max(10, int(abs(a1 - a0) / 15.0) + 1)
+            r0 = math.radians(a0)
+            px = cx + rx * math.cos(r0)
+            py = cy + ry * math.sin(r0)
+            for i in range(1, steps + 1):
+                rad = math.radians(a0 + (a1 - a0) * (i / steps))
+                nx = cx + rx * math.cos(rad)
+                ny = cy + ry * math.sin(rad)
+                add_cap(px, py, nx, ny)
+                px, py = nx, ny
+    return bars, caps, dots
+
+
+COMPILED_GLYPHS = {ch: _compile_glyph(prims) for ch, (_, prims) in GLYPHS.items()}
+
+PIL_REGULAR_PATHS = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
     "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-    "/System/Library/Fonts/Supplemental/Arial.ttf",
-    "/Library/Fonts/Microsoft/Arial.ttf",
-    "/Library/Fonts/Roboto-Regular.ttf",
 )
 
-BOLD_FONT_CANDIDATES = (
-    os.path.join(SCRIPT_DIR, "fonts", "LiberationSans-Bold.ttf"),
-    os.path.join(SCRIPT_DIR, "fonts", "DejaVuSans-Bold.ttf"),
-    os.path.join(SCRIPT_DIR, "LiberationSans-Bold.ttf"),
-    os.path.join(SCRIPT_DIR, "DejaVuSans-Bold.ttf"),
+PIL_BOLD_PATHS = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
     "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-    "/Library/Fonts/Microsoft/Arial Bold.ttf",
-    "/Library/Fonts/Roboto-Bold.ttf",
 )
 
 
-def _find_ttf(bold: bool) -> str | None:
-    candidates = BOLD_FONT_CANDIDATES if bold else REGULAR_FONT_CANDIDATES
-    for path in candidates:
-        if os.path.isfile(path):
-            return path
-
-    # Deterministically scan bundled fonts/ or /usr/share/fonts
-    search_roots = [os.path.join(SCRIPT_DIR, "fonts"), "/usr/share/fonts"]
-    found_all: list[str] = []
-    for root_dir in search_roots:
-        if not os.path.isdir(root_dir):
-            continue
-        for root, dirs, files in os.walk(root_dir):
-            dirs.sort()
-            for fname in sorted(files):
-                low = fname.lower()
-                if low.endswith(".ttf") and "italic" not in low and "oblique" not in low:
-                    found_all.append(os.path.join(root, fname))
-
-    if found_all:
-        # Prefer sans-serif fonts with matching weight
-        sans = [p for p in found_all if "sans" in os.path.basename(p).lower()] or found_all
-        if bold:
-            bold_hits = [p for p in sans if "bold" in os.path.basename(p).lower()]
-            if bold_hits:
-                return bold_hits[0]
-        else:
-            reg_hits = [
-                p
-                for p in sans
-                if "bold" not in os.path.basename(p).lower()
-                and "black" not in os.path.basename(p).lower()
-            ]
-            if reg_hits:
-                return reg_hits[0]
-        return sans[0]
-    return None
-
-
-class _PureTTFFace:
-    """Pure-Python TrueType (.ttf) outline parser and exact-baseline rasterizer.
-
-    Used only as an offline stdlib fallback when Pillow is not installed.
-    Reads standard TrueType tables (head, hhea, maxp, loca, glyf, cmap, hmtx,
-    kern) directly from system .ttf files and renders every glyph relative to
-    the exact font baseline y = 0 with zero per-letter vertical drift.
-    """
-
-    def __init__(self, path: str) -> None:
-        self.data = Path(path).read_bytes()
-        d = self.data
-        num_tables = struct.unpack(">H", d[4:6])[0]
-        self.tables: dict[str, tuple[int, int]] = {}
-        for i in range(num_tables):
-            tag, _, off, length = struct.unpack(">4sIII", d[12 + i * 16 : 28 + i * 16])
-            self.tables[tag.decode("latin1")] = (off, length)
-
-        head_off = self.tables["head"][0]
-        self.upem = struct.unpack(">H", d[head_off + 18 : head_off + 20])[0]
-        self.index_to_loc_format = struct.unpack(">h", d[head_off + 50 : head_off + 52])[0]
-
-        hhea_off = self.tables["hhea"][0]
-        self.num_hmetrics = struct.unpack(">H", d[hhea_off + 34 : hhea_off + 36])[0]
-
-        maxp_off = self.tables["maxp"][0]
-        self.num_glyphs = struct.unpack(">H", d[maxp_off + 4 : maxp_off + 6])[0]
-
-        self.cmap = self._parse_cmap()
-        self.advances = self._parse_hmtx()
-        self.loca = self._parse_loca()
-        self.kern = self._parse_kern()
-        self.glyf_off = self.tables["glyf"][0]
-        self._contours_cache: dict[
-            int, tuple[int, int, int, int, list[list[tuple[float, float, bool]]]]
-        ] = {}
-        self._raster_cache: dict[tuple[int, int], tuple[int, int, int, int, bytes]] = {}
-
-    def _parse_cmap(self) -> dict[int, int]:
-        d = self.data
-        off = self.tables["cmap"][0]
-        num_sub = struct.unpack(">H", d[off + 2 : off + 4])[0]
-        fmt12_off: int | None = None
-        fmt4_off: int | None = None
-        for i in range(num_sub):
-            pid, eid, sub = struct.unpack(">HHI", d[off + 4 + i * 8 : off + 12 + i * 8])
-            if (pid == 3 and eid in (1, 10)) or pid == 0:
-                fmt = struct.unpack(">H", d[off + sub : off + sub + 2])[0]
-                if fmt == 12 and fmt12_off is None:
-                    fmt12_off = off + sub
-                elif fmt == 4 and fmt4_off is None:
-                    fmt4_off = off + sub
-
-        cmap: dict[int, int] = {}
-        if fmt4_off is not None:
-            sub = fmt4_off
-            seg_cnt = struct.unpack(">H", d[sub + 6 : sub + 8])[0] // 2
-            end_c = struct.unpack(f">{seg_cnt}H", d[sub + 14 : sub + 14 + 2 * seg_cnt])
-            start_c = struct.unpack(
-                f">{seg_cnt}H", d[sub + 16 + 2 * seg_cnt : sub + 16 + 4 * seg_cnt]
-            )
-            id_delta = struct.unpack(
-                f">{seg_cnt}h", d[sub + 16 + 4 * seg_cnt : sub + 16 + 6 * seg_cnt]
-            )
-            ro_pos = sub + 16 + 6 * seg_cnt
-            id_ro = struct.unpack(f">{seg_cnt}H", d[ro_pos : ro_pos + 2 * seg_cnt])
-            for i in range(seg_cnt):
-                if start_c[i] == 0xFFFF:
-                    continue
-                for cp in range(start_c[i], end_c[i] + 1):
-                    if id_ro[i] == 0:
-                        gid = (cp + id_delta[i]) & 0xFFFF
-                    else:
-                        addr = ro_pos + 2 * i + id_ro[i] + 2 * (cp - start_c[i])
-                        gid = struct.unpack(">H", d[addr : addr + 2])[0]
-                        if gid != 0:
-                            gid = (gid + id_delta[i]) & 0xFFFF
-                    cmap[cp] = gid
-        if fmt12_off is not None:
-            sub = fmt12_off
-            n_groups = struct.unpack(">I", d[sub + 12 : sub + 16])[0]
-            pos = sub + 16
-            for _ in range(n_groups):
-                s_cp, e_cp, s_gid = struct.unpack(">III", d[pos : pos + 12])
-                pos += 12
-                if s_cp > 0xFFFF:
-                    continue
-                for cp in range(s_cp, min(e_cp, 0xFFFF) + 1):
-                    cmap[cp] = s_gid + (cp - s_cp)
-        return cmap
-
-    def _parse_hmtx(self) -> list[int]:
-        d = self.data
-        off = self.tables["hmtx"][0]
-        return [
-            struct.unpack(">H", d[off + i * 4 : off + i * 4 + 2])[0]
-            for i in range(self.num_hmetrics)
-        ]
-
-    def _parse_loca(self) -> list[int]:
-        d = self.data
-        off = self.tables["loca"][0]
-        n = self.num_glyphs + 1
-        if self.index_to_loc_format == 0:
-            return [v * 2 for v in struct.unpack(f">{n}H", d[off : off + 2 * n])]
-        return list(struct.unpack(f">{n}I", d[off : off + 4 * n]))
-
-    def _parse_kern(self) -> dict[tuple[int, int], int]:
-        pairs: dict[tuple[int, int], int] = {}
-        if "kern" not in self.tables:
-            return pairs
-        d = self.data
-        off, length = self.tables["kern"]
-        end = off + length
-        if off + 4 > end:
-            return pairs
-        version, n_tables = struct.unpack(">HH", d[off : off + 4])
-        if version != 0:
-            return pairs
-        pos = off + 4
-        for _ in range(n_tables):
-            if pos + 6 > end:
-                break
-            _, sub_len, cov = struct.unpack(">HHH", d[pos : pos + 6])
-            fmt = cov >> 8
-            horizontal = (cov & 1) != 0
-            if fmt == 0 and horizontal and pos + 14 <= end:
-                n_pairs = struct.unpack(">H", d[pos + 6 : pos + 8])[0]
-                p = pos + 14
-                for _ in range(n_pairs):
-                    if p + 6 > end:
-                        break
-                    left, right, val = struct.unpack(">HHh", d[p : p + 6])
-                    pairs[(left, right)] = val
-                    p += 6
-            pos += sub_len
-        return pairs
-
-    def glyph_id(self, ch: str) -> int:
-        return self.cmap.get(ord(ch), 0)
-
-    def advance_units(self, gid: int) -> int:
-        return self.advances[gid] if gid < len(self.advances) else self.advances[-1]
-
-    def _load_contours(
-        self, gid: int
-    ) -> tuple[int, int, int, int, list[list[tuple[float, float, bool]]]]:
-        cached = self._contours_cache.get(gid)
-        if cached is not None:
-            return cached
-
-        g0 = self.loca[gid]
-        g1 = self.loca[gid + 1]
-        if g0 == g1:
-            res: tuple[int, int, int, int, list[list[tuple[float, float, bool]]]] = (
-                0, 0, 0, 0, []
-            )
-            self._contours_cache[gid] = res
-            return res
-
-        d = self.data
-        pos = self.glyf_off + g0
-        num_contours, xmin, ymin, xmax, ymax = struct.unpack(">hhhhh", d[pos : pos + 10])
-        pos += 10
-        contours: list[list[tuple[float, float, bool]]] = []
-
-        if num_contours > 0:
-            end_pts = struct.unpack(f">{num_contours}H", d[pos : pos + 2 * num_contours])
-            pos += 2 * num_contours
-            instr_len = struct.unpack(">H", d[pos : pos + 2])[0]
-            pos += 2 + instr_len
-            n_pts = end_pts[-1] + 1
-
-            flags: list[int] = []
-            while len(flags) < n_pts:
-                fl = d[pos]
-                pos += 1
-                flags.append(fl)
-                if fl & 0x08:
-                    rep = d[pos]
-                    pos += 1
-                    flags.extend([fl] * rep)
-
-            xs: list[int] = []
-            x_cur = 0
-            for fl in flags:
-                if fl & 0x02:
-                    dx = d[pos]
-                    pos += 1
-                    x_cur += dx if (fl & 0x10) else -dx
-                elif not (fl & 0x10):
-                    dx = struct.unpack(">h", d[pos : pos + 2])[0]
-                    pos += 2
-                    x_cur += dx
-                xs.append(x_cur)
-
-            ys: list[int] = []
-            y_cur = 0
-            for fl in flags:
-                if fl & 0x04:
-                    dy = d[pos]
-                    pos += 1
-                    y_cur += dy if (fl & 0x20) else -dy
-                elif not (fl & 0x20):
-                    dy = struct.unpack(">h", d[pos : pos + 2])[0]
-                    pos += 2
-                    y_cur += dy
-                ys.append(y_cur)
-
-            start = 0
-            for ep in end_pts:
-                contour = [
-                    (float(xs[i]), float(ys[i]), bool(flags[i] & 0x01))
-                    for i in range(start, ep + 1)
-                ]
-                contours.append(contour)
-                start = ep + 1
-        elif num_contours < 0:
-            while True:
-                flags, comp_gid = struct.unpack(">HH", d[pos : pos + 4])
-                pos += 4
-                if flags & 0x0001:
-                    arg1, arg2 = struct.unpack(
-                        ">hh" if (flags & 0x0002) else ">HH", d[pos : pos + 4]
-                    )
-                    pos += 4
-                else:
-                    arg1, arg2 = struct.unpack(
-                        ">bb" if (flags & 0x0002) else ">BB", d[pos : pos + 2]
-                    )
-                    pos += 2
-                dx = float(arg1) if (flags & 0x0002) else 0.0
-                dy = float(arg2) if (flags & 0x0002) else 0.0
-                a = d_m = 1.0
-                b = c = 0.0
-                if flags & 0x0008:
-                    s = struct.unpack(">h", d[pos : pos + 2])[0] / 16384.0
-                    pos += 2
-                    a = d_m = s
-                elif flags & 0x0040:
-                    a = struct.unpack(">h", d[pos : pos + 2])[0] / 16384.0
-                    d_m = struct.unpack(">h", d[pos + 2 : pos + 4])[0] / 16384.0
-                    pos += 4
-                elif flags & 0x0080:
-                    a, b, c, d_m = (
-                        v / 16384.0 for v in struct.unpack(">hhhh", d[pos : pos + 8])
-                    )
-                    pos += 8
-                _, _, _, _, sub_contours = self._load_contours(comp_gid)
-                for sc in sub_contours:
-                    contours.append([
-                        (a * px + c * py + dx, b * px + d_m * py + dy, on_c)
-                        for px, py, on_c in sc
-                    ])
-                if not (flags & 0x0020):
-                    break
-
-        res = (xmin, ymin, xmax, ymax, contours)
-        self._contours_cache[gid] = res
-        return res
-
-    @staticmethod
-    def _flatten_contours(
-        contours: list[list[tuple[float, float, bool]]], scale: float
-    ) -> list[tuple[float, float, float, float]]:
-        """Expand TrueType quadratic B-splines into screen-space directed edges."""
-        edges: list[tuple[float, float, float, float]] = []
-        steps = 8 if scale * 1000 < 20.0 else 12
-        for pts in contours:
-            n = len(pts)
-            if n < 2:
-                continue
-            expanded: list[tuple[float, float, bool]] = []
-            for i in range(n):
-                p0 = pts[i]
-                p1 = pts[(i + 1) % n]
-                expanded.append(p0)
-                if not p0[2] and not p1[2]:
-                    expanded.append(((p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5, True))
-            first_on = next((i for i, p in enumerate(expanded) if p[2]), -1)
-            if first_on < 0:
-                continue
-            ring = expanded[first_on:] + expanded[:first_on]
-            m = len(ring)
-            i = 0
-            while i < m:
-                p0 = ring[i]
-                p1 = ring[(i + 1) % m]
-                if p1[2]:
-                    x0, y0 = p0[0] * scale, -p0[1] * scale
-                    x1, y1 = p1[0] * scale, -p1[1] * scale
-                    if y0 != y1:
-                        edges.append((x0, y0, x1, y1))
-                    i += 1
-                else:
-                    p2 = ring[(i + 2) % m]
-                    ax, ay = p0[0] * scale, -p0[1] * scale
-                    bx, by = p1[0] * scale, -p1[1] * scale
-                    cx, cy = p2[0] * scale, -p2[1] * scale
-                    px, py = ax, ay
-                    for s in range(1, steps + 1):
-                        t = s / steps
-                        mt = 1.0 - t
-                        nx = mt * mt * ax + 2.0 * mt * t * bx + t * t * cx
-                        ny = mt * mt * ay + 2.0 * mt * t * by + t * t * cy
-                        if py != ny:
-                            edges.append((px, py, nx, ny))
-                        px, py = nx, ny
-                    i += 2
-        return edges
-
-    def rasterize_glyph(
-        self, gid: int, size: float
-    ) -> tuple[int, int, int, int, bytes]:
-        key = (gid, int(round(size * 16)))
-        cached = self._raster_cache.get(key)
-        if cached is not None:
-            return cached
-
-        xmin, ymin, xmax, ymax, contours = self._load_contours(gid)
-        if not contours:
-            res = (0, 0, 0, 0, b"")
-            self._raster_cache[key] = res
-            return res
-
-        scale = size / self.upem
-        edges = self._flatten_contours(contours, scale)
-        if not edges:
-            res = (0, 0, 0, 0, b"")
-            self._raster_cache[key] = res
-            return res
-
-        min_x = int(math.floor(xmin * scale)) - 1
-        max_x = int(math.ceil(xmax * scale)) + 1
-        min_y = int(math.floor(-ymax * scale)) - 1
-        max_y = int(math.ceil(-ymin * scale)) + 1
-
-        mw = max(1, max_x - min_x)
-        mh = max(1, max_y - min_y)
-        mask = bytearray(mw * mh)
-
-        sub_n = 4
-        inv_sub = 1.0 / sub_n
-        norm_edges = []
-        for x0, y0, x1, y1 in edges:
-            if y0 < y1:
-                norm_edges.append((y0, y1, x0, y0, (x1 - x0) / (y1 - y0), 1))
-            else:
-                norm_edges.append((y1, y0, x0, y0, (x1 - x0) / (y1 - y0), -1))
-
-        for iy in range(mh):
-            row_cov = [0.0] * mw
-            py_base = min_y + iy
-            for sy in range(sub_n):
-                scan_y = py_base + (sy + 0.5) * inv_sub
-                crossings: list[tuple[float, int]] = []
-                for y_lo, y_hi, x0, y0, slope, d_dir in norm_edges:
-                    if y_lo <= scan_y < y_hi:
-                        crossings.append((x0 + (scan_y - y0) * slope, d_dir))
-                if not crossings:
-                    continue
-                crossings.sort(key=lambda item: item[0])
-                winding = 0
-                prev_x = 0.0
-                for cx, d_dir in crossings:
-                    if winding != 0 and cx > prev_x:
-                        x_a = prev_x - min_x
-                        x_b = cx - min_x
-                        if x_b > 0.0 and x_a < mw:
-                            if x_a < 0.0:
-                                x_a = 0.0
-                            if x_b > mw:
-                                x_b = float(mw)
-                            i0 = int(math.floor(x_a))
-                            i1 = int(math.floor(x_b))
-                            if i0 == i1:
-                                if i0 < mw:
-                                    row_cov[i0] += (x_b - x_a) * inv_sub
-                            else:
-                                if i0 < mw:
-                                    row_cov[i0] += (i0 + 1.0 - x_a) * inv_sub
-                                for ix in range(i0 + 1, min(i1, mw)):
-                                    row_cov[ix] += inv_sub
-                                if i1 < mw and x_b > i1:
-                                    row_cov[i1] += (x_b - i1) * inv_sub
-                    winding += d_dir
-                    prev_x = cx
-            row_off = iy * mw
-            for ix in range(mw):
-                c = row_cov[ix]
-                if c > 0.0:
-                    if c >= 1.0:
-                        mask[row_off + ix] = 255
-                    else:
-                        mask[row_off + ix] = int((c ** 0.90) * 255.0 + 0.5)
-
-        res = (min_x, min_y, mw, mh, bytes(mask))
-        self._raster_cache[key] = res
-        return res
-
-    def measure(self, text: str, size: float, tracking_px: float = 0.0) -> float:
-        if not text:
-            return 0.0
-        scale = size / self.upem
-        total = 0.0
-        prev_gid = -1
-        for i, ch in enumerate(text):
-            gid = self.glyph_id(ch)
-            if prev_gid >= 0:
-                k = self.kern.get((prev_gid, gid), 0)
-                if k:
-                    total += k * scale
-            total += self.advance_units(gid) * scale
-            if i < len(text) - 1:
-                total += tracking_px
-            prev_gid = gid
-        return total
-
-
 class FontEngine:
-    """TrueType text renderer guaranteeing a single exact horizontal baseline.
-
-    Uses Pillow ImageFont.truetype + baseline anchor ('ls') when Pillow is
-    available, and falls back to _PureTTFFace reading the exact same system
-    TrueType .ttf files when Pillow is absent.
-    """
+    """Self-contained SDF font renderer with optional Pillow /usr/share/fonts support."""
 
     def __init__(self) -> None:
-        reg = _find_ttf(bold=False)
-        bld = _find_ttf(bold=True)
-        self.regular_path: str | None = reg or bld
-        self.bold_path: str | None = bld or reg
+        self._cache: dict[tuple[str, int, int], tuple[int, int, int, int, bytes]] = {}
+        self._pil_reg: str | None = None
+        self._pil_bold: str | None = None
         self._pil_fonts: dict[tuple[bool, int], object] = {}
-        self._pure_faces: dict[bool, _PureTTFFace] = {}
-        if not _HAS_PIL:
-            if self.regular_path is None or self.bold_path is None:
-                raise RuntimeError("No Pillow installation and no system TrueType font found")
-            self._pure_faces[False] = _PureTTFFace(self.regular_path)
-            self._pure_faces[True] = (
-                self._pure_faces[False]
-                if self.bold_path == self.regular_path
-                else _PureTTFFace(self.bold_path)
-            )
+        if _HAS_PIL:
+            for p in PIL_REGULAR_PATHS:
+                if os.path.isfile(p):
+                    self._pil_reg = p
+                    break
+            for p in PIL_BOLD_PATHS:
+                if os.path.isfile(p):
+                    self._pil_bold = p
+                    break
 
     def _get_pil_font(self, bold: bool, size: float):
         sz = max(6, int(round(size)))
         key = (bold, sz)
         font = self._pil_fonts.get(key)
         if font is None:
-            path = self.bold_path if bold else self.regular_path
+            path = self._pil_bold if bold else self._pil_reg
             if path is not None:
                 try:
                     font = _PILImageFont.truetype(path, size=sz)
                 except OSError:
                     font = None
             if font is None:
-                try:
-                    font = _PILImageFont.load_default(size=sz)
-                except TypeError:
-                    font = _PILImageFont.load_default()
+                font = _PILImageFont.load_default()
             self._pil_fonts[key] = font
         return font
 
     @staticmethod
-    def _pil_text_width(ttf, text: str) -> float:
+    def _pil_width(ttf, text: str) -> float:
         if hasattr(ttf, "getlength"):
             return float(ttf.getlength(text))
         bbox = ttf.getbbox(text)
         return float(bbox[2] - bbox[0]) if bbox else 0.0
 
+    def _rasterize(
+        self, ch: str, size: float, weight: float
+    ) -> tuple[int, int, int, int, bytes]:
+        key = (ch, int(round(size * 4)), int(round(weight * 1000)))
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+
+        if ch not in COMPILED_GLYPHS:
+            res = (0, 0, 0, 0, b"")
+            self._cache[key] = res
+            return res
+
+        bars, caps, dots = COMPILED_GLYPHS[ch]
+        if not bars and not caps and not dots:
+            res = (0, 0, 0, 0, b"")
+            self._cache[key] = res
+            return res
+
+        adv = GLYPHS[ch][0]
+        r_px = max(0.58, size * weight * 0.5)
+        pad = int(math.ceil(r_px)) + 2
+
+        min_x = int(math.floor(-0.10 * size)) - pad
+        max_x = int(math.ceil((adv + 0.14) * size)) + pad
+        min_y = int(math.floor(-1.14 * size)) - pad
+        max_y = int(math.ceil(0.32 * size)) + pad
+
+        mw = max(1, max_x - min_x)
+        mh = max(1, max_y - min_y)
+        mask = bytearray(mw * mh)
+
+        s_bars = []
+        for x0, y0, ux, uy, half_l, ext0, ext1 in bars:
+            bx0 = x0 * size
+            by0 = -y0 * size
+            bux = ux
+            buy = -uy
+            hl = half_l * size
+            if ext0:
+                bx0 -= bux * r_px
+                by0 -= buy * r_px
+                hl += r_px * 0.5
+            if ext1:
+                hl += r_px * 0.5
+            s_bars.append((bx0, by0, bux, buy, hl))
+
+        s_caps = [
+            (x0 * size, -y0 * size, dx * size, -dy * size, inv / (size * size))
+            for (x0, y0, dx, dy, inv) in caps
+        ]
+        s_dots = [
+            (cx * size, -cy * size, r_px * r_mul)
+            for (cx, cy, r_mul) in dots
+        ]
+
+        aa_width = 0.92 if size < 18.0 else 1.05
+        inv_aa = 1.0 / aa_width
+
+        for iy in range(mh):
+            py = min_y + iy + 0.5
+            row_off = iy * mw
+            for ix in range(mw):
+                px = min_x + ix + 0.5
+                min_sd = 1e9
+
+                for x0, y0, ux, uy, half_l in s_bars:
+                    vx = px - x0
+                    vy = py - y0
+                    proj = vx * ux + vy * uy
+                    perp = abs(vx * (-uy) + vy * ux)
+                    lx = abs(proj - half_l) - half_l
+                    ly = perp - r_px
+                    if lx > 0.0 and ly > 0.0:
+                        sd = math.sqrt(lx * lx + ly * ly)
+                    else:
+                        sd = lx if lx > ly else ly
+                    if sd < min_sd:
+                        min_sd = sd
+
+                for x0, y0, dx, dy, inv in s_caps:
+                    t = ((px - x0) * dx + (py - y0) * dy) * inv
+                    if t < 0.0:
+                        t = 0.0
+                    elif t > 1.0:
+                        t = 1.0
+                    qx = px - (x0 + t * dx)
+                    qy = py - (y0 + t * dy)
+                    sd = math.sqrt(qx * qx + qy * qy) - r_px
+                    if sd < min_sd:
+                        min_sd = sd
+
+                for cx, cy, rd in s_dots:
+                    sd = math.hypot(px - cx, py - cy) - rd
+                    if sd < min_sd:
+                        min_sd = sd
+
+                cov = 0.5 - min_sd * inv_aa
+                if cov > 0.0:
+                    if cov >= 1.0:
+                        mask[row_off + ix] = 255
+                    else:
+                        mask[row_off + ix] = int((cov ** 0.88) * 255.0 + 0.5)
+
+        res = (min_x, min_y, mw, mh, bytes(mask))
+        self._cache[key] = res
+        return res
+
     def measure(
-        self, text: str, size: float, bold: bool = False, tracking_px: float = 0.0
+        self, text: str, size: float, tracking: float = 0.03, bold: bool = False
     ) -> float:
         if not text:
             return 0.0
         if _HAS_PIL:
             ttf = self._get_pil_font(bold, size)
-            if abs(tracking_px) < 1e-4:
-                return self._pil_text_width(ttf, text)
-            return sum(self._pil_text_width(ttf, ch) for ch in text) + tracking_px * max(
-                0, len(text) - 1
-            )
-        return self._pure_faces[bold].measure(text, size, tracking_px)
+            return self._pil_width(ttf, text)
+        x = 0.0
+        prev = ""
+        for i, ch in enumerate(text):
+            if prev:
+                x += KERNING.get((prev, ch), 0.0) * size
+            adv = GLYPHS.get(ch, GLYPHS[" "])[0]
+            x += adv * size
+            if i < len(text) - 1:
+                x += tracking * size
+            prev = ch
+        return x
 
     def draw(
         self,
@@ -1231,77 +1306,58 @@ class FontEngine:
         x: float,
         baseline_y: float,
         size: float,
-        bold: bool,
+        weight: float,
         color: tuple[int, int, int],
-        tracking_px: float = 0.0,
+        tracking: float = 0.03,
         align: str = "left",
         alpha: float = 1.0,
     ) -> float:
         if not text:
             return 0.0
-        total_w = self.measure(text, size, bold=bold, tracking_px=tracking_px)
+        bold = weight >= 0.115
+        total_w = self.measure(text, size, tracking=tracking, bold=bold)
         draw_x = x
         if align == "center":
             draw_x -= total_w * 0.5
         elif align == "right":
             draw_x -= total_w
 
-        # Every glyph in the string shares one exact horizontal baseline: by
         by = int(round(baseline_y))
-
         if _HAS_PIL:
             ttf = self._get_pil_font(bold, size)
-            pad_x = 16
+            pad_x = 12
             asc = int(math.ceil(size * 1.35)) + 6
             desc = int(math.ceil(size * 0.45)) + 6
             mw = max(1, int(math.ceil(total_w)) + pad_x * 2)
             mh = asc + desc
             img = _PILImage.new("L", (mw, mh), 0)
             drawer = _PILImageDraw.Draw(img)
-            is_ft = isinstance(ttf, _PILImageFont.FreeTypeFont)
-            if is_ft:
-                if abs(tracking_px) < 1e-4:
-                    drawer.text((pad_x, asc), text, font=ttf, fill=255, anchor="ls")
-                else:
-                    cx = float(pad_x)
-                    for ch in text:
-                        drawer.text((cx, asc), ch, font=ttf, fill=255, anchor="ls")
-                        cx += self._pil_text_width(ttf, ch) + tracking_px
+            if isinstance(ttf, _PILImageFont.FreeTypeFont):
+                drawer.text((pad_x, asc), text, font=ttf, fill=255, anchor="ls")
             else:
-                # Legacy bitmap ImageFont fallback (does not support anchor="ls")
                 bbox = ttf.getbbox(text) if hasattr(ttf, "getbbox") else (0, 0, 0, 10)
                 top_y = asc - (bbox[3] - bbox[1])
-                if abs(tracking_px) < 1e-4:
-                    drawer.text((pad_x, top_y), text, font=ttf, fill=255)
-                else:
-                    cx = float(pad_x)
-                    for ch in text:
-                        drawer.text((cx, top_y), ch, font=ttf, fill=255)
-                        cx += self._pil_text_width(ttf, ch) + tracking_px
+                drawer.text((pad_x, top_y), text, font=ttf, fill=255)
             canvas.blit_mask(
                 int(round(draw_x)) - pad_x, by - asc, mw, mh, img.tobytes(), color, alpha
             )
             return total_w
 
-        face = self._pure_faces[bold]
-        scale = size / face.upem
         cur_x = draw_x
-        prev_gid = -1
+        prev = ""
         for i, ch in enumerate(text):
-            gid = face.glyph_id(ch)
-            if prev_gid >= 0:
-                k = face.kern.get((prev_gid, gid), 0)
-                if k:
-                    cur_x += k * scale
-            ox, oy, mw, mh, mask = face.rasterize_glyph(gid, size)
+            if prev:
+                cur_x += KERNING.get((prev, ch), 0.0) * size
+            ox, oy, mw, mh, mask = self._rasterize(ch, size, weight)
             if mw > 0 and mh > 0:
                 canvas.blit_mask(
                     int(round(cur_x)) + ox, by + oy, mw, mh, mask, color, alpha
                 )
-            cur_x += face.advance_units(gid) * scale
+            adv = GLYPHS.get(ch, GLYPHS[" "])[0]
+            cur_x += adv * size
             if i < len(text) - 1:
-                cur_x += tracking_px
-            prev_gid = gid
+                cur_x += tracking * size
+            prev = ch
         return total_w
 
     def fit_size(
@@ -1309,14 +1365,14 @@ class FontEngine:
         text: str,
         target_size: float,
         max_width: float,
+        tracking: float = 0.03,
         bold: bool = False,
-        min_size: float = 12.0,
-        tracking_px: float = 0.0,
+        min_size: float = 10.0,
     ) -> float:
         sz = target_size
         while (
             sz > min_size
-            and self.measure(text, sz, bold=bold, tracking_px=tracking_px) > max_width
+            and self.measure(text, sz, tracking=tracking, bold=bold) > max_width
         ):
             sz = round(sz - 0.5, 2)
         return sz
@@ -1326,31 +1382,29 @@ class FontEngine:
         text: str,
         max_width: float,
         size: float,
+        tracking: float = 0.03,
         bold: bool = False,
-        tracking_px: float = 0.0,
     ) -> list[str]:
         words = text.split()
         if not words:
             return []
-        if self.measure(text, size, bold=bold, tracking_px=tracking_px) <= max_width:
+        if self.measure(text, size, tracking=tracking, bold=bold) <= max_width:
             return [text]
 
         lines: list[str] = []
         cur = words[0]
         for word in words[1:]:
             cand = cur + " " + word
-            if self.measure(cand, size, bold=bold, tracking_px=tracking_px) <= max_width:
+            if self.measure(cand, size, tracking=tracking, bold=bold) <= max_width:
                 cur = cand
             else:
                 lines.append(cur)
                 cur = word
         lines.append(cur)
 
-        # Prevent lonely single-word orphan last lines
         if len(lines) in (2, 3) and (
             len(lines[-1].split()) == 1
-            or self.measure(lines[-1], size, bold=bold, tracking_px=tracking_px)
-            < max_width * 0.24
+            or self.measure(lines[-1], size, tracking=tracking, bold=bold) < max_width * 0.24
         ):
             n = len(words)
             if len(lines) == 2:
@@ -1359,8 +1413,8 @@ class FontEngine:
                 for i in range(1, n):
                     l1 = " ".join(words[:i])
                     l2 = " ".join(words[i:])
-                    w1 = self.measure(l1, size, bold=bold, tracking_px=tracking_px)
-                    w2 = self.measure(l2, size, bold=bold, tracking_px=tracking_px)
+                    w1 = self.measure(l1, size, tracking=tracking, bold=bold)
+                    w2 = self.measure(l2, size, tracking=tracking, bold=bold)
                     if w1 <= max_width and w2 <= max_width:
                         cost = (max_width - w1) ** 2 + (max_width - w2) ** 2
                         if cost < best_cost:
@@ -1373,16 +1427,16 @@ class FontEngine:
                 best_cost = 1e18
                 for i in range(1, n - 1):
                     l1 = " ".join(words[:i])
-                    w1 = self.measure(l1, size, bold=bold, tracking_px=tracking_px)
+                    w1 = self.measure(l1, size, tracking=tracking, bold=bold)
                     if w1 > max_width:
                         break
                     for j in range(i + 1, n):
                         l2 = " ".join(words[i:j])
-                        w2 = self.measure(l2, size, bold=bold, tracking_px=tracking_px)
+                        w2 = self.measure(l2, size, tracking=tracking, bold=bold)
                         if w2 > max_width:
                             break
                         l3 = " ".join(words[j:])
-                        w3 = self.measure(l3, size, bold=bold, tracking_px=tracking_px)
+                        w3 = self.measure(l3, size, tracking=tracking, bold=bold)
                         if w3 <= max_width:
                             cost = (
                                 (max_width - w1) ** 2
@@ -1590,8 +1644,9 @@ def draw_icon_yen(
         gx0,
         thresh_y - 4,
         size=10.5,
-        bold=True,
+        weight=0.125,
         color=crimson,
+        tracking=0.04,
     )
 
     rel_pts = [
@@ -1836,13 +1891,12 @@ REGION_COLORS: dict[str, tuple[int, int, int]] = {
 
 def render_infographic() -> Canvas:
     all_items = STORIES + BRIEFS
-    assert len(all_items) == 28, f"Expected 28 stories, got {len(all_items)}"
+    assert len(all_items) == 28
     regions = {item["region"] for item in all_items if "-" not in item["region"]}
-    assert len(regions) >= 9, f"Expected >= 9 regions, got {len(regions)}: {regions}"
+    assert len(regions) >= 9
     fields = {item["field"] for item in all_items}
-    assert len(fields) >= 14, f"Expected >= 14 fields, got {len(fields)}: {fields}"
+    assert len(fields) >= 14
 
-    # Editorial Broadsheet Palette
     bg_paper = hex_rgb("#F5F0E6")
     masthead_top = hex_rgb("#101928")
     masthead_bot = hex_rgb("#19263B")
@@ -1874,55 +1928,57 @@ def render_infographic() -> Canvas:
     canvas.fill_rect(0, 84, WIDTH, 88, crimson_rule)
 
     title_size = font.fit_size(
-        "THE WORLD IN ONE IMAGE", 38.0, 620.0, bold=True, min_size=26.0, tracking_px=0.6
+        "THE WORLD IN ONE IMAGE", 40.0, 585.0, tracking=0.068, bold=True, min_size=26.0
     )
     title_w = font.draw(
         canvas,
         "THE WORLD IN ONE IMAGE",
         margin,
-        49,
+        51,
         size=title_size,
-        bold=True,
+        weight=0.136,
         color=ivory,
-        tracking_px=0.6,
+        tracking=0.068,
     )
 
     date_text = "3 DECEMBER 2026"
     pill_x0 = margin + title_w + 18
     max_date_w = (968 - 37 - 12) - pill_x0 - 26
     date_size = font.fit_size(
-        date_text, 16.5, max_date_w, bold=True, min_size=11.0, tracking_px=0.5
+        date_text, 17.0, max_date_w, tracking=0.085, bold=True, min_size=11.0
     )
-    date_w = font.measure(date_text, size=date_size, bold=True, tracking_px=0.5)
+    date_w = font.measure(date_text, size=date_size, tracking=0.085, bold=True)
     pill_y0 = 19
     pill_x1 = pill_x0 + date_w + 26
-    pill_y1 = 49
+    pill_y1 = 50
     canvas.fill_rounded_rect(pill_x0, pill_y0, pill_x1, pill_y1, 5.5, crimson_rule)
     font.draw(
         canvas,
         date_text,
         pill_x0 + 13,
-        40,
+        41,
         size=date_size,
-        bold=True,
+        weight=0.13,
         color=ivory,
-        tracking_px=0.5,
+        tracking=0.085,
     )
 
     sub_text = (
         f"DAILY GLOBAL BRIEFING  ·  {len(all_items)} STORIES  ·  "
         f"{len(regions)} REGIONS  ·  {len(fields)} FIELDS"
     )
-    sub_size = font.fit_size(sub_text, 11.8, 895.0, bold=True, min_size=9.0, tracking_px=0.6)
+    sub_size = font.fit_size(
+        sub_text, 12.0, 895.0, tracking=0.088, bold=True, min_size=9.0
+    )
     font.draw(
         canvas,
         sub_text,
         margin,
-        73,
+        74,
         size=sub_size,
-        bold=True,
+        weight=0.118,
         color=gold_accent,
-        tracking_px=0.6,
+        tracking=0.088,
     )
 
     draw_masthead_globe(canvas, cx=968.0, cy=42.0, r=31.0)
@@ -1970,15 +2026,18 @@ def render_infographic() -> Canvas:
         canvas.fill_rounded_rect(
             pan_x0 + 5, pan_y1 - 22, pan_x1 - 5, pan_y1 - 5, 4.0, accent, alpha=0.15
         )
-        badge_sz = font.fit_size(story["badge"], 10.2, pan_w - 14, bold=True, min_size=7.0)
+        badge_sz = font.fit_size(
+            story["badge"], 10.4, pan_w - 14, tracking=0.05, bold=True, min_size=7.0
+        )
         font.draw(
             canvas,
             story["badge"],
             (pan_x0 + pan_x1) * 0.5,
             pan_y1 - 10,
             size=badge_sz,
-            bold=True,
+            weight=0.125,
             color=accent,
+            tracking=0.05,
             align="center",
         )
 
@@ -1994,8 +2053,9 @@ def render_infographic() -> Canvas:
             (text_x0 + pill_bx1) * 0.5,
             cy0 + 25.5,
             size=11.0,
-            bold=True,
+            weight=0.13,
             color=ivory,
+            tracking=0.04,
             align="center",
         )
 
@@ -2004,16 +2064,16 @@ def render_infographic() -> Canvas:
             "3 DEC 2026",
             text_x1,
             cy0 + 25.5,
-            size=10.0,
-            bold=True,
+            size=10.2,
+            weight=0.118,
             color=ink_muted,
-            tracking_px=0.25,
+            tracking=0.06,
             align="right",
         )
         cat_text = f"{story['region']} · {story['field']}"
         avail_cat_w = max(40.0, (text_x1 - card_date_w) - (pill_bx1 + 8) - 8.0)
         cat_sz = font.fit_size(
-            cat_text, 10.5, avail_cat_w, bold=True, min_size=7.5, tracking_px=0.35
+            cat_text, 10.8, avail_cat_w, tracking=0.075, bold=True, min_size=7.5
         )
         font.draw(
             canvas,
@@ -2021,32 +2081,39 @@ def render_infographic() -> Canvas:
             pill_bx1 + 8,
             cy0 + 25.5,
             size=cat_sz,
-            bold=True,
+            weight=0.12,
             color=accent,
-            tracking_px=0.35,
+            tracking=0.075,
         )
 
-        hl_size = font.fit_size(story["headline"], 18.5, text_w, bold=True, min_size=12.0)
+        hl_size = font.fit_size(
+            story["headline"], 18.8, text_w, tracking=0.03, bold=True, min_size=12.0
+        )
         font.draw(
             canvas,
             story["headline"],
             text_x0,
             cy0 + 51,
             size=hl_size,
-            bold=True,
+            weight=0.132,
             color=ink_headline,
+            tracking=0.03,
         )
 
         div_y = cy0 + 60
         canvas.fill_rect(text_x0, div_y, text_x1, div_y + 1, divider_col)
         canvas.fill_rect(text_x0, div_y - 1, text_x0 + 28, div_y + 2, accent)
 
-        body_size = 13.6
-        body_lines = font.wrap(story["body"], max_width=text_w, size=body_size, bold=False)
+        body_size = 13.8
+        body_lines = font.wrap(
+            story["body"], max_width=text_w, size=body_size, tracking=0.025, bold=False
+        )
         while len(body_lines) > 3 and body_size > 10.0:
             body_size = round(body_size - 0.5, 2)
-            body_lines = font.wrap(story["body"], max_width=text_w, size=body_size, bold=False)
-        body_y0 = cy0 + (78 if len(body_lines) >= 3 else 84)
+            body_lines = font.wrap(
+                story["body"], max_width=text_w, size=body_size, tracking=0.025, bold=False
+            )
+        body_y0 = cy0 + (79 if len(body_lines) >= 3 else 84)
         body_leading = 18.5 if len(body_lines) >= 3 else 20.0
         for li, line in enumerate(body_lines[:3]):
             ly = body_y0 + li * body_leading
@@ -2056,8 +2123,9 @@ def render_infographic() -> Canvas:
                 text_x0,
                 ly,
                 size=body_size,
-                bold=False,
+                weight=0.102,
                 color=ink_body,
+                tracking=0.025,
             )
 
     # ------------------------------------------------------------------
@@ -2069,10 +2137,10 @@ def render_infographic() -> Canvas:
         "ALSO ON 3 DECEMBER 2026",
         16,
         537,
-        size=13.0,
-        bold=True,
+        size=13.2,
+        weight=0.135,
         color=ink_dark,
-        tracking_px=0.5,
+        tracking=0.08,
     )
     font.draw(
         canvas,
@@ -2080,9 +2148,9 @@ def render_infographic() -> Canvas:
         1008,
         537,
         size=11.0,
-        bold=True,
+        weight=0.12,
         color=ink_muted,
-        tracking_px=0.4,
+        tracking=0.07,
         align="right",
     )
 
@@ -2103,15 +2171,15 @@ def render_infographic() -> Canvas:
         top = list_y0 + row * row_pitch
         r_color = REGION_COLORS[brief["region"]]
 
-        # Line 1: Number + Region · Field + 3 DEC date (all on baseline top + 13)
         num_w = font.draw(
             canvas,
             brief["num"],
             x0,
             top + 13,
             size=11.5,
-            bold=True,
+            weight=0.135,
             color=r_color,
+            tracking=0.03,
         )
         b_date_w = font.draw(
             canvas,
@@ -2119,17 +2187,17 @@ def render_infographic() -> Canvas:
             x0 + col_w,
             top + 13,
             size=10.5,
-            bold=True,
+            weight=0.12,
             color=ink_muted,
-            tracking_px=0.25,
+            tracking=0.06,
             align="right",
         )
         avail_tag_w = (x0 + col_w - b_date_w) - (x0 + num_w + 7) - 10.0
         reg_field_sz = 10.5
         while reg_field_sz > 7.5:
-            rw = font.measure(brief["region"], reg_field_sz, bold=True, tracking_px=0.35)
+            rw = font.measure(brief["region"], reg_field_sz, tracking=0.08, bold=True)
             fw = font.measure(
-                " · " + brief["field"], reg_field_sz, bold=False, tracking_px=0.25
+                "  ·  " + brief["field"], reg_field_sz, tracking=0.065, bold=False
             )
             if rw + fw <= avail_tag_w:
                 break
@@ -2141,32 +2209,34 @@ def render_infographic() -> Canvas:
             x0 + num_w + 7,
             top + 13,
             size=reg_field_sz,
-            bold=True,
+            weight=0.128,
             color=r_color,
-            tracking_px=0.35,
+            tracking=0.08,
         )
         font.draw(
             canvas,
-            " · " + brief["field"],
+            "  ·  " + brief["field"],
             x0 + num_w + 7 + reg_w,
             top + 13,
             size=reg_field_sz,
-            bold=False,
+            weight=0.105,
             color=ink_muted,
-            tracking_px=0.25,
+            tracking=0.065,
         )
 
-        # Line 2: Full-width bold dark headline (>= 15px bold when font metrics allow)
-        hl_max_w = col_w - 2
-        hl_sz = font.fit_size(brief["headline"], 15.2, hl_max_w, bold=True, min_size=10.5)
+        hl_max_w = col_w - 4
+        hl_sz = font.fit_size(
+            brief["headline"], 15.0, hl_max_w, tracking=0.02, bold=True, min_size=11.5
+        )
         font.draw(
             canvas,
             brief["headline"],
             x0,
             top + 32,
             size=hl_sz,
-            bold=True,
+            weight=0.134,
             color=ink_headline,
+            tracking=0.02,
         )
 
         if row < 10:
@@ -2184,9 +2254,9 @@ def render_infographic() -> Canvas:
         16,
         1012,
         size=11.0,
-        bold=True,
+        weight=0.13,
         color=ink_dark,
-        tracking_px=0.3,
+        tracking=0.07,
     )
     date_foot_w = font.draw(
         canvas,
@@ -2194,58 +2264,50 @@ def render_infographic() -> Canvas:
         1008,
         1012,
         size=11.0,
-        bold=True,
+        weight=0.125,
         color=crimson_rule,
-        tracking_px=0.35,
+        tracking=0.075,
         align="right",
     )
     sources_str = "REUTERS · ASSOCIATED PRESS · BLOOMBERG · UNITED NATIONS · FINANCIAL TIMES"
-    avail_src_w = (1008 - date_foot_w) - (16 + src_label_w + 7) - 16.0
+    avail_src_w = (1008 - date_foot_w) - (16 + src_label_w + 8) - 16.0
     src_sz = font.fit_size(
-        sources_str, 10.8, avail_src_w, bold=False, min_size=8.0, tracking_px=0.25
+        sources_str, 10.8, avail_src_w, tracking=0.058, bold=False, min_size=8.0
     )
     font.draw(
         canvas,
         sources_str,
-        16 + src_label_w + 7,
+        16 + src_label_w + 8,
         1012,
         size=src_sz,
-        bold=False,
+        weight=0.105,
         color=footer_ink,
-        tracking_px=0.25,
+        tracking=0.058,
     )
 
     return canvas
 
 
-def resolve_output_path() -> Path:
-    """Return /output/entry.png if /output is writable; never touch /output itself."""
-    if os.path.isdir("/output") and os.access("/output", os.W_OK):
-        return Path("/output/entry.png")
-
-    for base_dir in (os.getcwd(), SCRIPT_DIR, tempfile.gettempdir()):
-        cand = Path(base_dir) / "output" / "entry.png"
-        try:
-            cand.parent.mkdir(parents=True, exist_ok=True)
-            if os.access(cand.parent, os.W_OK):
-                return cand
-        except OSError:
-            continue
-    raise PermissionError("No writable output directory available")
+def write_entry_png(png_bytes: bytes) -> Path:
+    """Try writing /output/entry.png directly; fall back to ./output/entry.png on OSError."""
+    preferred = Path("/output/entry.png")
+    try:
+        with open(preferred, "wb") as f:
+            f.write(png_bytes)
+        return preferred
+    except OSError:
+        fallback = Path("output/entry.png")
+        fallback.parent.mkdir(parents=True, exist_ok=True)
+        with open(fallback, "wb") as f:
+            f.write(png_bytes)
+        return fallback
 
 
 def main() -> None:
     canvas = render_infographic()
     png_bytes = canvas.encode_png()
     assert len(png_bytes) < 1024 * 1024, f"PNG exceeds 1 MiB: {len(png_bytes)} bytes"
-
-    out_path = resolve_output_path()
-    with open(out_path, "wb") as f:
-        f.write(png_bytes)
-    try:
-        os.chmod(out_path, 0o644)
-    except OSError:
-        pass
+    write_entry_png(png_bytes)
 
 
 if __name__ == "__main__":
